@@ -1,5 +1,4 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Request
-from sqlalchemy.orm import Session
 from sqlalchemy.ext.asyncio import AsyncSession
 from chacc_api import BackboneContext
 from typing import Optional
@@ -18,9 +17,8 @@ from chacc_authentication.module.services import (
     refresh_token,
     revoke_token,
     logout_all_sessions,
-    get_rbac_service,
 )
-from chacc_authentication.module.dependencies import get_redis_client
+from chacc_authentication.module.dependencies import ensure_privilege
 from pydantic import BaseModel
 from fastapi import Query
 from sqlalchemy import func, or_, select
@@ -56,17 +54,6 @@ class UserSelfUpdate(BaseModel):
     last_name: Optional[str] = None
     password: Optional[str] = None
     passwordConfirm: Optional[str] = None
-
-
-async def _require_write_users(current_user: User, db: Session) -> None:
-    """Guard admin user-management endpoints behind WRITE_USERS."""
-    redis_client = await get_redis_client()
-    rbac = get_rbac_service(db, redis_client)
-    if not await rbac.has_privilege(current_user.id, "WRITE_USERS"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing required privilege: WRITE_USERS",
-        )
 
 
 @registerRouter.post("/register", response_model=UserResponse)
@@ -211,7 +198,9 @@ async def read_users(
     current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """List users (server-side pagination + search)."""
+    """List users (server-side pagination + search). Requires READ_USERS."""
+    await ensure_privilege(current_user, db, "READ_USERS")
+
     stmt = select(User)
     if search:
         like = f"%{search}%"
@@ -256,7 +245,7 @@ async def admin_update_user(
     db: AsyncSession = Depends(get_async_db),
 ):
     """Update any user (admin). Requires WRITE_USERS."""
-    await _require_write_users(current_user, db)
+    await ensure_privilege(current_user, db, "WRITE_USERS")
 
     from sqlalchemy import select
     result = await db.execute(select(User).filter(User.uuid == user_uuid))
@@ -297,7 +286,7 @@ async def admin_delete_user(
     db: AsyncSession = Depends(get_async_db),
 ):
     """Delete any user (admin). Requires WRITE_USERS."""
-    await _require_write_users(current_user, db)
+    await ensure_privilege(current_user, db, "WRITE_USERS")
 
     from sqlalchemy import select, delete
     result = await db.execute(select(User).filter(User.uuid == user_uuid))

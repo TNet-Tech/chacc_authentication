@@ -12,12 +12,23 @@ and support the Hybrid DB/Redis pattern for high performance.
 from typing import List
 
 from fastapi import Depends, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from chacc_authentication.module.auth import get_current_user
 from chacc_authentication.module.context_factory import get_db, get_module_context, get_redis_client
 from chacc_authentication.module.models import User
 from chacc_authentication.module.services import get_rbac_service
+
+
+async def ensure_privilege(current_user: User, db: AsyncSession, privilege_name: str) -> None:
+    """Raise 403 unless the user has the privilege (or ALL)."""
+    rbac = get_rbac_service(db, await get_redis_client())
+    if not await rbac.has_privilege(current_user.id, privilege_name):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Missing required privilege: {privilege_name}",
+        )
 
 
 def require_privilege(privilege_name: str):

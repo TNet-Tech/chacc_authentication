@@ -22,7 +22,7 @@ from chacc_authentication.module.auth import get_current_user, get_current_user_
 from chacc_authentication.module.context_factory import get_db, get_async_db, get_module_context
 from chacc_authentication.module.models import User, Privilege, Role, RoleGroup
 from chacc_authentication.module.services import get_rbac_service
-from chacc_authentication.module.dependencies import get_redis_client
+from chacc_authentication.module.dependencies import ensure_privilege, get_redis_client
 
 router = APIRouter(prefix="/rbac")
 
@@ -132,7 +132,9 @@ async def get_privileges(
     current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """List privileges (server-side pagination + search)."""
+    """List privileges (server-side pagination + search). Requires READ_PRIVILEGES."""
+    await ensure_privilege(current_user, db, "READ_PRIVILEGES")
+
     stmt = select(Privilege)
     if search:
         like = f"%{search}%"
@@ -247,7 +249,9 @@ async def get_roles(
     current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """List roles with privileges (server-side pagination + search)."""
+    """List roles with privileges (server-side pagination + search). Requires READ_ROLES."""
+    await ensure_privilege(current_user, db, "READ_ROLES")
+
     stmt = select(Role).options(selectinload(Role.privileges))
     if search:
         like = f"%{search}%"
@@ -269,7 +273,9 @@ async def get_role(
     current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Get a specific role with its privileges."""
+    """Get a specific role with its privileges. Requires READ_ROLES."""
+    await ensure_privilege(current_user, db, "READ_ROLES")
+
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
 
@@ -633,7 +639,9 @@ async def get_role_groups(
     current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Get all role groups."""
+    """Get all role groups. Requires READ_ROLE_GROUPS."""
+    await ensure_privilege(current_user, db, "READ_ROLE_GROUPS")
+
     result = await db.execute(select(RoleGroup))
     role_groups = result.scalars().all()
     return role_groups

@@ -66,7 +66,7 @@ The module will be available at `http://localhost:8001/auth/`
 - `GET /me` - Get current user profile
 - `PUT /me` - Update current user profile
 - `DELETE /me` - Delete current user account
-- `GET /users` - Admin: List all users
+- `GET /users` - List all users (requires `READ_USERS`)
 
 ## Module Structure
 
