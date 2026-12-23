@@ -263,6 +263,8 @@ async def admin_update_user(
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    if payload.is_active is False and user.id == current_user.id:
+        raise HTTPException(status_code=400, detail="You cannot deactivate your own account")
 
     if payload.username is not None:
         user.username = payload.username

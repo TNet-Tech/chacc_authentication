@@ -67,13 +67,15 @@ async def authenticate_user(db: AsyncSession, username: str, password: str):
         return False
     if not verify_password(password, user.password_hash):
         return False
+    if not user.is_active:
+        return False
     return user
 
 
 async def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ):
-    """Get current user from JWT token. Returns None if no valid credentials provided."""
+    """Get current user from JWT token. Returns None without valid credentials or for an inactive account."""
 
     context = get_module_context()
 
@@ -100,7 +102,9 @@ async def get_current_user(
 
     try:
         async with async_session(context) as db:
-            result = await db.execute(select(User).filter(User.username == username))
+            result = await db.execute(
+                select(User).filter(User.username == username, User.is_active.is_(True))
+            )
             return result.scalar_one_or_none()
     except Exception:
         return None
