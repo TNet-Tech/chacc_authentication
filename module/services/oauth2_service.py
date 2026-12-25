@@ -194,10 +194,10 @@ class OAuth2Service:
         logger.info(f"Rotated session in database: {old_token_id}")
 
         result = await self.db.execute(
-            select(User).filter(User.id == old_session.user_id)
+            select(User).where(User.id == old_session.user_id, User.is_active.is_(True))
         )
         user = result.scalar_one_or_none()
-        if not user or not user.is_active:
+        if not user:
             return None
 
         new_tokens = await self.create_session(
