@@ -1,89 +1,41 @@
 """
 RBAC Dependencies for route protection.
 
-This module provides FastAPI dependencies for privilege-based route protection:
-- require_privilege: Require a specific privilege to access a route
-- require_any_privilege: Require any of the specified privileges
-
-The dependencies integrate with the RBACService for privilege checking
-and support the Hybrid DB/Redis pattern for high performance.
+- require_privileges: Require one or several privileges to access a route
+- get_user_privileges: The current user's effective privileges
 """
 
-from typing import List
+from typing import List, Optional
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
-from chacc_authentication.module.auth import get_current_user
-from chacc_authentication.module.context_factory import get_db, get_module_context, get_redis_client
+from chacc_authentication.module.auth import get_current_user, security
+from chacc_authentication.module.context_factory import get_db, get_redis_client
 from chacc_authentication.module.models import User
 from chacc_authentication.module.services import get_rbac_service
+from chacc_authentication.module.services.privilege_provider import has_privileges
 
 
-def require_privilege(privilege_name: str):
+def require_privileges(*privilege_names: str, require_all: bool = False):
     """
-    Dependency factory for protecting routes by privilege.
+    Dependency factory for protecting routes by privilege: 401 when not signed in, 403 without the privilege.
+
+    With several names any one of them is enough (OR); ``require_all=True`` asks for every one (AND).
+    The ALL privilege grants access to all protected routes.
 
     Usage:
-        @router.get("/users")
-        @require_privilege("READ_USERS")
-        async def get_users(current_user: User = Depends(get_current_user)):
-            ...
+        @router.get("/users", dependencies=[Depends(require_privileges("READ_USERS"))])
 
-    The ALL privilege grants access to all protected routes.
+    or, when the route needs the user:
+        current_user: User = Depends(require_privileges("WRITE_USERS"))
     """
 
-    async def privilege_checker(
-        current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
-    ):
-        redis_client = await get_redis_client()
+    async def _dependency(credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)) -> User:
+        return await has_privileges(credentials, list(privilege_names), require_all=require_all)
 
-        rbac = get_rbac_service(db, redis_client)
-
-        user_privs = await rbac.get_user_privileges(current_user.id)
-
-        if "ALL" in user_privs or privilege_name in user_privs:
-            return current_user
-
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Missing required privilege: {privilege_name}",
-        )
-
-    return privilege_checker
-
-
-def require_any_privilege(privilege_names: List[str]):
-    """
-    Dependency factory for protecting routes by any of the specified privileges.
-
-    Usage:
-        @router.get("/admin-panel")
-        @require_any_privilege(["MANAGE_SYSTEM", "WRITE_USERS"])
-        async def get_admin_panel(current_user: User = Depends(get_current_user)):
-            ...
-
-    The ALL privilege grants access to all protected routes.
-    """
-
-    async def privilege_checker(
-        current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
-    ):
-        redis_client = await get_redis_client()
-
-        rbac = get_rbac_service(db, redis_client)
-
-        has_access = await rbac.has_any_privilege(current_user.id, privilege_names)
-
-        if has_access:
-            return current_user
-
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Missing required privileges. You need at least one of: {', '.join(privilege_names)}",
-        )
-
-    return privilege_checker
+    return _dependency
 
 
 async def get_user_privileges(
