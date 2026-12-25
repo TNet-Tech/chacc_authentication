@@ -22,7 +22,7 @@ from chacc_authentication.module.auth import get_current_user, get_current_user_
 from chacc_authentication.module.context_factory import get_db, get_async_db, get_module_context
 from chacc_authentication.module.models import User, Privilege, Role, RoleGroup
 from chacc_authentication.module.services import get_rbac_service
-from chacc_authentication.module.dependencies import ensure_privilege, get_redis_client
+from chacc_authentication.module.dependencies import get_redis_client, require_privileges
 
 router = APIRouter(prefix="/rbac")
 
@@ -124,17 +124,18 @@ class AssignRoleRequest(BaseModel):
 # ==================== Privilege Endpoints ====================
 
 
-@router.get("/privileges", response_model=PaginatedPrivileges)
+@router.get(
+    "/privileges",
+    response_model=PaginatedPrivileges,
+    dependencies=[Depends(require_privileges("READ_PRIVILEGES"))],
+)
 async def get_privileges(
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=200),
     search: str = Query(""),
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
     """List privileges (server-side pagination + search). Requires READ_PRIVILEGES."""
-    await ensure_privilege(current_user, db, "READ_PRIVILEGES")
-
     stmt = select(Privilege)
     if search:
         like = f"%{search}%"
@@ -156,22 +157,18 @@ async def get_privileges(
     return PaginatedPrivileges(data=rows, **_page_meta(total, page, size))
 
 
-@router.post("/privileges", response_model=PrivilegeResponse)
+@router.post(
+    "/privileges",
+    response_model=PrivilegeResponse,
+    dependencies=[Depends(require_privileges("WRITE_PRIVILEGES"))],
+)
 async def create_privilege(
     privilege: PrivilegeCreate,
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Create a new privilege."""
+    """Create a new privilege. Requires WRITE_PRIVILEGES."""
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
-
-    # Check if user has permission
-    if not await rbac.has_privilege(current_user.id, "WRITE_PRIVILEGES"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing required privilege: WRITE_PRIVILEGES",
-        )
 
     # Check if privilege already exists
     existing = await rbac.get_privilege_by_name(privilege.name)
@@ -189,22 +186,19 @@ async def create_privilege(
     return new_privilege
 
 
-@router.put("/privileges/{privilege_name}", response_model=PrivilegeResponse)
+@router.put(
+    "/privileges/{privilege_name}",
+    response_model=PrivilegeResponse,
+    dependencies=[Depends(require_privileges("WRITE_PRIVILEGES"))],
+)
 async def update_privilege(
     privilege_name: str,
     privilege: PrivilegeUpdate,
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Update a privilege's description and/or severity."""
+    """Update a privilege's description and/or severity. Requires WRITE_PRIVILEGES."""
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
-
-    if not await rbac.has_privilege(current_user.id, "WRITE_PRIVILEGES"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing required privilege: WRITE_PRIVILEGES",
-        )
 
     updated = await rbac.update_privilege(
         name=privilege_name,
@@ -216,21 +210,14 @@ async def update_privilege(
     return updated
 
 
-@router.delete("/privileges/{privilege_name}")
+@router.delete("/privileges/{privilege_name}", dependencies=[Depends(require_privileges("WRITE_PRIVILEGES"))])
 async def delete_privilege(
     privilege_name: str,
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Delete a privilege by name."""
+    """Delete a privilege by name. Requires WRITE_PRIVILEGES."""
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
-
-    if not await rbac.has_privilege(current_user.id, "WRITE_PRIVILEGES"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing required privilege: WRITE_PRIVILEGES",
-        )
 
     deleted = await rbac.delete_privilege(privilege_name)
     if not deleted:
@@ -241,17 +228,14 @@ async def delete_privilege(
 # ==================== Role Endpoints ====================
 
 
-@router.get("/roles", response_model=PaginatedRoles)
+@router.get("/roles", response_model=PaginatedRoles, dependencies=[Depends(require_privileges("READ_ROLES"))])
 async def get_roles(
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=200),
     search: str = Query(""),
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
     """List roles with privileges (server-side pagination + search). Requires READ_ROLES."""
-    await ensure_privilege(current_user, db, "READ_ROLES")
-
     stmt = select(Role).options(selectinload(Role.privileges))
     if search:
         like = f"%{search}%"
@@ -267,15 +251,16 @@ async def get_roles(
     return PaginatedRoles(data=rows, **_page_meta(total, page, size))
 
 
-@router.get("/roles/{role_name}", response_model=RoleWithPrivilegesResponse)
+@router.get(
+    "/roles/{role_name}",
+    response_model=RoleWithPrivilegesResponse,
+    dependencies=[Depends(require_privileges("READ_ROLES"))],
+)
 async def get_role(
     role_name: str,
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
     """Get a specific role with its privileges. Requires READ_ROLES."""
-    await ensure_privilege(current_user, db, "READ_ROLES")
-
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
 
@@ -286,22 +271,14 @@ async def get_role(
     return role
 
 
-@router.post("/roles", response_model=RoleResponse)
+@router.post("/roles", response_model=RoleResponse, dependencies=[Depends(require_privileges("WRITE_ROLES"))])
 async def create_role(
     role: RoleCreate,
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Create a new role."""
+    """Create a new role. Requires WRITE_ROLES."""
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
-
-    # Check if user has permission
-    if not await rbac.has_privilege(current_user.id, "WRITE_ROLES"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing required privilege: WRITE_ROLES",
-        )
 
     # Check if role already exists
     existing = await rbac.get_role_by_name(role.name)
@@ -315,22 +292,19 @@ async def create_role(
     return new_role
 
 
-@router.put("/roles/{role_name}", response_model=RoleWithPrivilegesResponse)
+@router.put(
+    "/roles/{role_name}",
+    response_model=RoleWithPrivilegesResponse,
+    dependencies=[Depends(require_privileges("WRITE_ROLES"))],
+)
 async def update_role(
     role_name: str,
     role: RoleUpdate,
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Update a role's name, description and/or assigned privileges."""
+    """Update a role's name, description and/or assigned privileges. Requires WRITE_ROLES."""
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
-
-    if not await rbac.has_privilege(current_user.id, "WRITE_ROLES"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing required privilege: WRITE_ROLES",
-        )
 
     try:
         updated = await rbac.update_role(
@@ -346,21 +320,14 @@ async def update_role(
     return updated
 
 
-@router.delete("/roles/{role_name}")
+@router.delete("/roles/{role_name}", dependencies=[Depends(require_privileges("WRITE_ROLES"))])
 async def delete_role(
     role_name: str,
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Delete a non-system role."""
+    """Delete a non-system role. Requires WRITE_ROLES."""
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
-
-    if not await rbac.has_privilege(current_user.id, "WRITE_ROLES"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing required privilege: WRITE_ROLES",
-        )
 
     try:
         deleted = await rbac.delete_role(role_name)
@@ -371,23 +338,15 @@ async def delete_role(
     return {"success": True, "message": f"Role '{role_name}' deleted"}
 
 
-@router.put("/roles/{role_name}/privileges")
+@router.put("/roles/{role_name}/privileges", dependencies=[Depends(require_privileges("WRITE_ROLES"))])
 async def assign_privilege_to_role(
     role_name: str,
     request: AssignPrivilegeRequest,
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Assign a privilege to a role."""
+    """Assign a privilege to a role. Requires WRITE_ROLES."""
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
-
-    # Check if user has permission
-    if not await rbac.has_privilege(current_user.id, "WRITE_ROLES"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing required privilege: WRITE_ROLES",
-        )
 
     success = await rbac.assign_privilege_to_role(role_name, request.privilege_name)
     if not success:
@@ -398,23 +357,15 @@ async def assign_privilege_to_role(
     }
 
 
-@router.delete("/roles/{role_name}/privileges")
+@router.delete("/roles/{role_name}/privileges", dependencies=[Depends(require_privileges("WRITE_ROLES"))])
 async def remove_privilege_from_role(
     role_name: str,
     request: AssignPrivilegeRequest,
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Remove a privilege from a role."""
+    """Remove a privilege from a role. Requires WRITE_ROLES."""
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
-
-    # Check if user has permission
-    if not await rbac.has_privilege(current_user.id, "WRITE_ROLES"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing required privilege: WRITE_ROLES",
-        )
 
     success = await rbac.remove_privilege_from_role(role_name, request.privilege_name)
     if not success:
@@ -523,22 +474,15 @@ async def get_user_direct_privileges(
     return UserPrivilegesResponse(user_uuid=user_uuid, privileges=privileges)
 
 
-@router.put("/users/{user_uuid}/roles")
+@router.put("/users/{user_uuid}/roles", dependencies=[Depends(require_privileges("WRITE_USER_ROLES"))])
 async def assign_role_to_user(
     user_uuid: str,
     request: AssignRoleRequest,
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Assign a role to a user."""
+    """Assign a role to a user. Requires WRITE_USER_ROLES."""
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
-
-    if not await rbac.has_privilege(current_user.id, "WRITE_USER_ROLES"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing required privilege: WRITE_USER_ROLES",
-        )
 
     target = await _resolve_user(user_uuid, db)
     success = await rbac.assign_role_to_user(target.id, request.role_name)
@@ -548,22 +492,15 @@ async def assign_role_to_user(
     return {"message": f"Role '{request.role_name}' assigned to user"}
 
 
-@router.delete("/users/{user_uuid}/roles")
+@router.delete("/users/{user_uuid}/roles", dependencies=[Depends(require_privileges("WRITE_USER_ROLES"))])
 async def remove_role_from_user(
     user_uuid: str,
     request: AssignRoleRequest,
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Remove a role from a user."""
+    """Remove a role from a user. Requires WRITE_USER_ROLES."""
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
-
-    if not await rbac.has_privilege(current_user.id, "WRITE_USER_ROLES"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing required privilege: WRITE_USER_ROLES",
-        )
 
     target = await _resolve_user(user_uuid, db)
     success = await rbac.remove_role_from_user(target.id, request.role_name)
@@ -573,22 +510,15 @@ async def remove_role_from_user(
     return {"message": f"Role '{request.role_name}' removed from user"}
 
 
-@router.put("/users/{user_uuid}/privileges")
+@router.put("/users/{user_uuid}/privileges", dependencies=[Depends(require_privileges("WRITE_USER_PRIVILEGES"))])
 async def assign_direct_privilege_to_user(
     user_uuid: str,
     request: AssignPrivilegeRequest,
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Assign a direct privilege to a user."""
+    """Assign a direct privilege to a user. Requires WRITE_USER_PRIVILEGES."""
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
-
-    if not await rbac.has_privilege(current_user.id, "WRITE_USER_PRIVILEGES"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing required privilege: WRITE_USER_PRIVILEGES",
-        )
 
     target = await _resolve_user(user_uuid, db)
     success = await rbac.assign_direct_privilege_to_user(
@@ -602,22 +532,15 @@ async def assign_direct_privilege_to_user(
     }
 
 
-@router.delete("/users/{user_uuid}/privileges")
+@router.delete("/users/{user_uuid}/privileges", dependencies=[Depends(require_privileges("WRITE_USER_PRIVILEGES"))])
 async def remove_direct_privilege_from_user(
     user_uuid: str,
     request: AssignPrivilegeRequest,
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
-    """Remove a direct privilege from a user."""
+    """Remove a direct privilege from a user. Requires WRITE_USER_PRIVILEGES."""
     redis_client = await get_redis_client()
     rbac = get_rbac_service(db, redis_client)
-
-    if not await rbac.has_privilege(current_user.id, "WRITE_USER_PRIVILEGES"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing required privilege: WRITE_USER_PRIVILEGES",
-        )
 
     target = await _resolve_user(user_uuid, db)
     success = await rbac.remove_direct_privilege_from_user(
@@ -634,14 +557,15 @@ async def remove_direct_privilege_from_user(
 # ==================== Role Group Endpoints ====================
 
 
-@router.get("/role-groups", response_model=list)
+@router.get(
+    "/role-groups",
+    response_model=list,
+    dependencies=[Depends(require_privileges("READ_ROLE_GROUPS"))],
+)
 async def get_role_groups(
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
     """Get all role groups. Requires READ_ROLE_GROUPS."""
-    await ensure_privilege(current_user, db, "READ_ROLE_GROUPS")
-
     result = await db.execute(select(RoleGroup))
     role_groups = result.scalars().all()
     return role_groups

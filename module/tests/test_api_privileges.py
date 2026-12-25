@@ -1,15 +1,16 @@
-"""Who can read the account, role and privilege lists."""
+"""Which privilege each account, role and privilege route needs."""
 
 from unittest.mock import Mock
 
 import pytest
 import pytest_asyncio
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from chacc_authentication.module.auth import create_access_token
 from chacc_authentication.module.context_factory import set_module_context
+from chacc_authentication.module.dependencies import require_privileges
 from chacc_authentication.module.models import Privilege, Role, User
 from chacc_authentication.module.routes import router as auth_router
 from chacc_authentication.module.routes_rbac import router as rbac_router
@@ -23,6 +24,25 @@ REQUIRED = {
     "/rbac/privileges": "READ_PRIVILEGES",
     "/rbac/role-groups": "READ_ROLE_GROUPS",
 }
+
+NOBODYS_UUID = "00000000-0000-0000-0000-000000000000"
+
+WRITES = [
+    ("PUT", f"/users/{NOBODYS_UUID}", "WRITE_USERS"),
+    ("DELETE", f"/users/{NOBODYS_UUID}", "WRITE_USERS"),
+    ("POST", "/rbac/privileges", "WRITE_PRIVILEGES"),
+    ("PUT", "/rbac/privileges/ALL", "WRITE_PRIVILEGES"),
+    ("DELETE", "/rbac/privileges/ALL", "WRITE_PRIVILEGES"),
+    ("POST", "/rbac/roles", "WRITE_ROLES"),
+    ("PUT", "/rbac/roles/VIEWER", "WRITE_ROLES"),
+    ("DELETE", "/rbac/roles/VIEWER", "WRITE_ROLES"),
+    ("PUT", "/rbac/roles/VIEWER/privileges", "WRITE_ROLES"),
+    ("DELETE", "/rbac/roles/VIEWER/privileges", "WRITE_ROLES"),
+    ("PUT", f"/rbac/users/{NOBODYS_UUID}/roles", "WRITE_USER_ROLES"),
+    ("DELETE", f"/rbac/users/{NOBODYS_UUID}/roles", "WRITE_USER_ROLES"),
+    ("PUT", f"/rbac/users/{NOBODYS_UUID}/privileges", "WRITE_USER_PRIVILEGES"),
+    ("DELETE", f"/rbac/users/{NOBODYS_UUID}/privileges", "WRITE_USER_PRIVILEGES"),
+]
 
 
 class FakeContext:
@@ -54,18 +74,28 @@ async def client(tmp_path):
 
     privileges = {
         name: Privilege(name=name, description=name, severity="MEDIUM")
-        for name in {"ALL", "WRITE_USERS", *REQUIRED.values()}
+        for name in {"ALL", *REQUIRED.values(), *(privilege for _, _, privilege in WRITES)}
     }
     async with sessions() as session:
         session.add_all([user(name, direct_privileges=[privilege]) for name, privilege in privileges.items()])
         viewer = Role(name="VIEWER", description="Reads accounts", privileges=[privileges["READ_USERS"]])
         session.add_all([user("nobody"), user("viewer", roles=[viewer])])
+        session.add(user("both", direct_privileges=[privileges["READ_USERS"], privileges["READ_ROLES"]]))
         await session.commit()
 
     set_module_context(FakeContext(sessions))
     app = FastAPI()
     app.include_router(auth_router)
     app.include_router(rbac_router)
+
+    @app.get("/either")
+    async def either(current_user: User = Depends(require_privileges("READ_USERS", "READ_ROLES"))):
+        return current_user.username
+
+    @app.get("/every", dependencies=[Depends(require_privileges("READ_USERS", "READ_ROLES", require_all=True))])
+    async def every():
+        return "ok"
+
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
         yield http
     set_module_context(None)
@@ -86,7 +116,7 @@ async def test_other_privileges_are_403(client, path, privilege):
     for username in {"nobody", "WRITE_USERS", *REQUIRED.values()} - {privilege}:
         response = await client.get(path, headers=signed_in(username))
         assert response.status_code == 403, username
-        assert response.json() == {"detail": f"Missing required privilege: {privilege}"}
+        assert response.json() == {"detail": f"Missing required privilege(s): {privilege}"}
 
 
 @pytest.mark.parametrize("path, privilege", REQUIRED.items())
@@ -118,5 +148,37 @@ async def test_changing_accounts_still_needs_write_users(client, method):
     accounts = await client.get("/users", params={"search": "nobody"}, headers=signed_in("ALL"))
     url = f"/users/{accounts.json()['data'][0]['uuid']}"
     refused = await getattr(client, method)(url, headers=signed_in("READ_USERS"), **body)
-    assert (refused.status_code, refused.json()["detail"]) == (403, "Missing required privilege: WRITE_USERS")
+    assert (refused.status_code, refused.json()["detail"]) == (403, "Missing required privilege(s): WRITE_USERS")
     assert (await getattr(client, method)(url, headers=signed_in("WRITE_USERS"), **body)).status_code == 200
+
+
+@pytest.mark.parametrize("method, path, privilege", WRITES)
+async def test_writing_is_refused_without_the_privilege(client, method, path, privilege):
+    assert (await client.request(method, path, json={})).status_code == 401
+    for username in {"nobody", "viewer", *(name for _, _, name in WRITES)} - {privilege}:
+        response = await client.request(method, path, json={}, headers=signed_in(username))
+        assert (response.status_code, response.json()) == (
+            403,
+            {"detail": f"Missing required privilege(s): {privilege}"},
+        ), username
+
+
+@pytest.mark.parametrize("method, path, privilege", WRITES)
+async def test_writing_is_let_through_with_the_privilege(client, method, path, privilege):
+    response = await client.request(method, path, json={}, headers=signed_in(privilege))
+    assert response.status_code not in (401, 403)
+
+
+@pytest.mark.parametrize(
+    "path, allowed",
+    [("/either", {"READ_USERS", "READ_ROLES", "both", "ALL"}), ("/every", {"both", "ALL"})],
+)
+async def test_several_privileges_with_or_and_with_and(client, path, allowed):
+    assert (await client.get(path)).status_code == 401
+    for username in {"nobody", "READ_USERS", "READ_ROLES", "both", "ALL"}:
+        response = await client.get(path, headers=signed_in(username))
+        assert response.status_code == (200 if username in allowed else 403), username
+
+
+async def test_the_route_gets_the_signed_in_user(client):
+    assert (await client.get("/either", headers=signed_in("both"))).json() == "both"

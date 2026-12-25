@@ -18,7 +18,7 @@ from chacc_authentication.module.services import (
     revoke_token,
     logout_all_sessions,
 )
-from chacc_authentication.module.dependencies import ensure_privilege
+from chacc_authentication.module.dependencies import require_privileges
 from pydantic import BaseModel
 from fastapi import Query
 from sqlalchemy import func, or_, select
@@ -190,17 +190,14 @@ async def delete_user_me(
     return {"message": "User deleted"}
 
 
-@router.get("/users", response_model=PaginatedUsers)
+@router.get("/users", response_model=PaginatedUsers, dependencies=[Depends(require_privileges("READ_USERS"))])
 async def read_users(
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=200),
     search: str = Query(""),
-    current_user: User = Depends(get_current_user_required()),
     db: AsyncSession = Depends(get_async_db),
 ):
     """List users (server-side pagination + search). Requires READ_USERS."""
-    await ensure_privilege(current_user, db, "READ_USERS")
-
     stmt = select(User)
     if search:
         like = f"%{search}%"
@@ -241,12 +238,10 @@ async def read_users(
 async def admin_update_user(
     user_uuid: str,
     payload: UserAdminUpdate,
-    current_user: User = Depends(get_current_user_required()),
+    current_user: User = Depends(require_privileges("WRITE_USERS")),
     db: AsyncSession = Depends(get_async_db),
 ):
     """Update any user (admin). Requires WRITE_USERS."""
-    await ensure_privilege(current_user, db, "WRITE_USERS")
-
     from sqlalchemy import select
     result = await db.execute(select(User).filter(User.uuid == user_uuid))
     user = result.scalar_one_or_none()
@@ -282,12 +277,10 @@ async def admin_update_user(
 @router.delete("/users/{user_uuid}")
 async def admin_delete_user(
     user_uuid: str,
-    current_user: User = Depends(get_current_user_required()),
+    current_user: User = Depends(require_privileges("WRITE_USERS")),
     db: AsyncSession = Depends(get_async_db),
 ):
     """Delete any user (admin). Requires WRITE_USERS."""
-    await ensure_privilege(current_user, db, "WRITE_USERS")
-
     from sqlalchemy import select, delete
     result = await db.execute(select(User).filter(User.uuid == user_uuid))
     user = result.scalar_one_or_none()
