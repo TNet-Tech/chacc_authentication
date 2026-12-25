@@ -61,7 +61,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
 
 
 async def authenticate_user(db: AsyncSession, username: str, password: str):
-    result = await db.execute(select(User).filter(User.username == username))
+    result = await db.execute(select(User).where(User.username == username, User.is_active.is_(True)))
     user: User = result.scalar_one_or_none()
     if not user:
         return False
@@ -73,7 +73,7 @@ async def authenticate_user(db: AsyncSession, username: str, password: str):
 async def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ):
-    """Get current user from JWT token. Returns None if no valid credentials provided."""
+    """Get current user from JWT token. Returns None without valid credentials or for an inactive account."""
 
     context = get_module_context()
 
@@ -100,7 +100,9 @@ async def get_current_user(
 
     try:
         async with async_session(context) as db:
-            result = await db.execute(select(User).filter(User.username == username))
+            result = await db.execute(
+                select(User).where(User.username == username, User.is_active.is_(True))
+            )
             return result.scalar_one_or_none()
     except Exception:
         return None

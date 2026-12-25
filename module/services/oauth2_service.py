@@ -170,7 +170,7 @@ class OAuth2Service:
         Rotate a refresh token.
 
         Marks old token as rotated in DB and creates a new session. An expired
-        token isn't rotated.
+        token, or one of an inactive account, gives no new session.
         DB is the source of truth - Redis cache cleanup is attempted but not required.
 
         Returns:
@@ -194,7 +194,7 @@ class OAuth2Service:
         logger.info(f"Rotated session in database: {old_token_id}")
 
         result = await self.db.execute(
-            select(User).filter(User.id == old_session.user_id)
+            select(User).where(User.id == old_session.user_id, User.is_active.is_(True))
         )
         user = result.scalar_one_or_none()
         if not user:
